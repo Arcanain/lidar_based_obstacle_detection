@@ -7,6 +7,8 @@
 #include <visualization_msgs/msg/marker_array.hpp>
 #include <std_msgs/msg/bool.hpp>
 
+#include "lidar_based_obstacle_detection/msg/grid_cell_density_array.hpp"
+
 namespace lidar_based_obstacle_detection {
 
 class LidarBasedObstacleDetection : public rclcpp::Node
@@ -26,6 +28,7 @@ private:
     rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr publisher_;
     rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr marker_publisher_;
     rclcpp::Publisher<geometry_msgs::msg::Point>::SharedPtr closest_point_publisher_;
+    rclcpp::Publisher<lidar_based_obstacle_detection::msg::GridCellDensityArray>::SharedPtr occupied_grid_centers_publisher_;
     rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr fov_marker_publisher_;
     rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr obstacle_detected_pub;
 
@@ -36,6 +39,8 @@ private:
     double forward_min_x_;
     double forward_max_x_;
     double lateral_half_width_;
+    bool grid_enabled_;
+    double grid_cell_size_;
     int num_points_;
     int downsample_rate_;
     std::string frame_id_;

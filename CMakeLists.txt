@@ -7,6 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Find dependencies
 find_package(ament_cmake REQUIRED)
+find_package(rosidl_default_generators REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
@@ -14,20 +15,30 @@ find_package(visualization_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(rclcpp_components REQUIRED)
 
+rosidl_generate_interfaces(${PROJECT_NAME}
+  "msg/GridCellDensity.msg"
+  "msg/GridCellDensityArray.msg"
+  DEPENDENCIES std_msgs
+)
+
 # Include directories
 include_directories(include)
 
 # Component library
-add_library(${PROJECT_NAME} SHARED
+add_library(${PROJECT_NAME}_component SHARED
   src/lidar_based_obstacle_detection_component.cpp
 )
 
-target_include_directories(${PROJECT_NAME} PUBLIC
+add_dependencies(${PROJECT_NAME}_component
+  ${PROJECT_NAME}__rosidl_generator_cpp
+)
+
+target_include_directories(${PROJECT_NAME}_component PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>
 )
 
-ament_target_dependencies(${PROJECT_NAME}
+ament_target_dependencies(${PROJECT_NAME}_component
   rclcpp
   sensor_msgs
   geometry_msgs
@@ -36,7 +47,10 @@ ament_target_dependencies(${PROJECT_NAME}
   rclcpp_components
 )
 
-rclcpp_components_register_nodes(${PROJECT_NAME}
+rosidl_get_typesupport_target(cpp_typesupport_target ${PROJECT_NAME} "rosidl_typesupport_cpp")
+target_link_libraries(${PROJECT_NAME}_component "${cpp_typesupport_target}")
+
+rclcpp_components_register_nodes(${PROJECT_NAME}_component
   "lidar_based_obstacle_detection::LidarBasedObstacleDetection"
 )
 
@@ -46,7 +60,7 @@ add_executable(${PROJECT_NAME}_node
 )
 
 target_link_libraries(${PROJECT_NAME}_node
-  ${PROJECT_NAME}
+  ${PROJECT_NAME}_component
 )
 
 ament_target_dependencies(${PROJECT_NAME}_node
@@ -56,7 +70,14 @@ ament_target_dependencies(${PROJECT_NAME}_node
 
 # Install targets
 install(TARGETS
-  ${PROJECT_NAME}
+  ${PROJECT_NAME}_component
+  EXPORT export_${PROJECT_NAME}
+  LIBRARY DESTINATION lib
+  ARCHIVE DESTINATION lib
+  RUNTIME DESTINATION bin
+)
+
+install(TARGETS
   ${PROJECT_NAME}_node
   DESTINATION lib/${PROJECT_NAME}
 )
@@ -69,9 +90,8 @@ install(DIRECTORY config/
   DESTINATION share/${PROJECT_NAME}/config
 )
 
-install(TARGETS ${PROJECT_NAME}
-  EXPORT ${PROJECT_NAME}
-  LIBRARY DESTINATION lib
+install(DIRECTORY msg/
+  DESTINATION share/${PROJECT_NAME}/msg
 )
 
 install(DIRECTORY launch
@@ -83,7 +103,8 @@ install(DIRECTORY rviz
 )
 
 ament_export_include_directories(include)
-ament_export_targets(${PROJECT_NAME})
+ament_export_targets(export_${PROJECT_NAME})
 ament_export_dependencies(rclcpp_components)
+ament_export_dependencies(rosidl_default_runtime)
 
 ament_package()

@@ -1,5 +1,10 @@
 #include "lidar_based_obstacle_detection/lidar_based_obstacle_detection_component.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <map>
+
 using namespace std::chrono_literals;
 using std::placeholders::_1;
 
@@ -21,6 +26,8 @@ namespace lidar_based_obstacle_detection {
         this->declare_parameter<double>("forward_min_x", 0.3);
         this->declare_parameter<double>("forward_max_x", 1.0);
         this->declare_parameter<double>("lateral_half_width", 0.5);
+        this->declare_parameter<bool>("grid_enabled", false);
+        this->declare_parameter<double>("grid_cell_size", 0.25);
     
         // get_parameter
         this->get_parameter("threshold", threshold_);
@@ -35,6 +42,8 @@ namespace lidar_based_obstacle_detection {
         this->get_parameter("forward_min_x", forward_min_x_);
         this->get_parameter("forward_max_x", forward_max_x_);
         this->get_parameter("lateral_half_width", lateral_half_width_);
+        this->get_parameter("grid_enabled", grid_enabled_);
+        this->get_parameter("grid_cell_size", grid_cell_size_);
     
         RCLCPP_INFO(this->get_logger(), "Using frame_id: %s", frame_id_.c_str());
     
@@ -44,6 +53,7 @@ namespace lidar_based_obstacle_detection {
         publisher_ = this->create_publisher<sensor_msgs::msg::LaserScan>("/filtered_scan", 10);
         marker_publisher_ = this->create_publisher<visualization_msgs::msg::MarkerArray>("/closest_point_marker", 10);
         closest_point_publisher_ = this->create_publisher<geometry_msgs::msg::Point>("/closest_point", 10);
+        occupied_grid_centers_publisher_ = this->create_publisher<lidar_based_obstacle_detection::msg::GridCellDensityArray>("/occupied_grid_centers", 10);
         fov_marker_publisher_ = this->create_publisher<visualization_msgs::msg::Marker>("/fov_marker", 10);
         obstacle_detected_pub = this->create_publisher<std_msgs::msg::Bool>("obstacle_detected", 10);
     }    
@@ -52,7 +62,21 @@ namespace lidar_based_obstacle_detection {
     {
         // --- 追加パラメータ ---
         this->get_parameter("downsample_rate", downsample_rate_);
-        int downsample_rate = downsample_rate_;
+        this->get_parameter("forward_min_x", forward_min_x_);
+        this->get_parameter("forward_max_x", forward_max_x_);
+        this->get_parameter("lateral_half_width", lateral_half_width_);
+        this->get_parameter("grid_enabled", grid_enabled_);
+        this->get_parameter("grid_cell_size", grid_cell_size_);
+
+        int downsample_rate = std::max(1, downsample_rate_);
+        const double effective_grid_cell_size = grid_cell_size_ > 0.0 ? grid_cell_size_ : 0.25;
+
+        if (grid_enabled_ && grid_cell_size_ <= 0.0) {
+            RCLCPP_WARN_THROTTLE(
+                this->get_logger(), *this->get_clock(), 5000,
+                "grid_cell_size must be > 0.0. Falling back to 0.25 m.");
+        }
+
         auto filtered_msg = *msg;
     
         // rangesを間引く
@@ -78,6 +102,12 @@ namespace lidar_based_obstacle_detection {
         float closest_x = 0.0;
         float closest_y = 0.0;
         bool obstacle_detected = false;
+        std::map<std::pair<int, int>, std::size_t> occupied_cell_counts;
+
+        const int grid_cells_x = std::max(
+            1, static_cast<int>(std::ceil((forward_max_x_ - forward_min_x_) / effective_grid_cell_size)));
+        const int grid_cells_y = std::max(
+            1, static_cast<int>(std::ceil((2.0 * lateral_half_width_) / effective_grid_cell_size)));
     
         for (size_t i = 0; i < filtered_msg.ranges.size(); ++i)
         {
@@ -109,9 +139,51 @@ namespace lidar_based_obstacle_detection {
                     closest_x = x;
                     closest_y = y;
                 }
+
+                if (grid_enabled_) {
+                    const double relative_x = x - forward_min_x_;
+                    const double relative_y = y + lateral_half_width_;
+                    const int cell_x = std::clamp(
+                        static_cast<int>(std::floor(relative_x / effective_grid_cell_size)),
+                        0, grid_cells_x - 1);
+                    const int cell_y = std::clamp(
+                        static_cast<int>(std::floor(relative_y / effective_grid_cell_size)),
+                        0, grid_cells_y - 1);
+                    ++occupied_cell_counts[{cell_x, cell_y}];
+                }
+
                 obstacle_detected = true;
             }
         }        
+
+        lidar_based_obstacle_detection::msg::GridCellDensityArray occupied_grid_centers_msg;
+        occupied_grid_centers_msg.header.frame_id = frame_id_;
+        occupied_grid_centers_msg.header.stamp = msg->header.stamp;
+
+        if (grid_enabled_) {
+            occupied_grid_centers_msg.cells.reserve(occupied_cell_counts.size());
+
+            for (const auto & cell_entry : occupied_cell_counts) {
+                const auto & cell = cell_entry.first;
+                const double point_count = static_cast<double>(cell_entry.second);
+                const double cell_min_x = forward_min_x_ + cell.first * effective_grid_cell_size;
+                const double cell_max_x = std::min(cell_min_x + effective_grid_cell_size, forward_max_x_);
+                const double cell_min_y = -lateral_half_width_ + cell.second * effective_grid_cell_size;
+                const double cell_max_y = std::min(cell_min_y + effective_grid_cell_size, lateral_half_width_);
+                const double cell_area = std::max(
+                    (cell_max_x - cell_min_x) * (cell_max_y - cell_min_y),
+                    std::numeric_limits<double>::epsilon());
+
+                lidar_based_obstacle_detection::msg::GridCellDensity grid_cell;
+                grid_cell.x = static_cast<float>(0.5 * (cell_min_x + cell_max_x));
+                grid_cell.y = static_cast<float>(0.5 * (cell_min_y + cell_max_y));
+                grid_cell.z = 0.0f;
+                grid_cell.density = static_cast<float>(point_count / cell_area);
+                occupied_grid_centers_msg.cells.push_back(grid_cell);
+            }
+        }
+
+        occupied_grid_centers_publisher_->publish(occupied_grid_centers_msg);
 
         // 最も近い点の可視化マーカー
         visualization_msgs::msg::MarkerArray marker_array;
