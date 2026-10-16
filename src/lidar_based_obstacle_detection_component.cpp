@@ -9,7 +9,7 @@ namespace lidar_based_obstacle_detection {
     : Node("lidar_based_obstacle_detection", options)
     {
         // 既存
-        this->declare_parameter<double>("threshold", 1.0);
+        this->declare_parameter<double>("threshold", 1.0); // obstacle_detected を true にする最近傍点の距離 [m]
         this->declare_parameter<double>("min_threshold", 0.3);
         this->declare_parameter<double>("forward_angle_min", -0.785398); // もう使わない予定
         forward_angle_max_ = this->declare_parameter<double>("forward_angle_max", 0.785398);
@@ -73,7 +73,7 @@ namespace lidar_based_obstacle_detection {
         filtered_msg.angle_increment = new_angle_increment;
         filtered_msg.angle_max = new_angle_min + (downsampled_ranges.size() - 1) * new_angle_increment;
     
-        // ---- 以下、元の処理をそのまま利用 ----
+        // ---- 以下、元の処理をそのま0ま利用 ----
         float closest_distance = std::numeric_limits<float>::infinity();
         float closest_x = 0.0;
         float closest_y = 0.0;
@@ -109,9 +109,12 @@ namespace lidar_based_obstacle_detection {
                     closest_x = x;
                     closest_y = y;
                 }
-                obstacle_detected = true;
             }
-        }        
+        }
+
+        // filtered_scan は長方形全体を出すが、obstacle_detected は
+        // 長方形内の最近傍点が threshold 以内のときだけ true にする
+        obstacle_detected = (closest_distance <= threshold_);
 
         // 最も近い点の可視化マーカー
         visualization_msgs::msg::MarkerArray marker_array;

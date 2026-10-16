@@ -1,6 +1,6 @@
 lidar_based_obstacle_detection:
   ros__parameters:
-    threshold: 2.0
+    threshold: 0.8           # 長方形内の最近傍点がこの距離以内なら obstacle_detected = true
     min_threshold: 0.3
     #forward_angle_min: -1.5
     #forward_angle_max: 1.5
@@ -8,5 +8,5 @@ lidar_based_obstacle_detection:
     frame_id: "laser"
     downsample_rate: 30   # ← ここで点群の間引き率を指定（例：5なら1/5）
     forward_min_x: 0.3       # 前方最短距離
-    forward_max_x: 3.0       # 前方最長距離
+    forward_max_x: 2.5       # 前方最長距離（filtered_scan に残す範囲）
     lateral_half_width: 0.5  # 左右 ±0.5m
