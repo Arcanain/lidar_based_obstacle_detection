@@ -109,12 +109,13 @@ namespace lidar_based_obstacle_detection {
                     closest_x = x;
                     closest_y = y;
                 }
+                obstacle_detected = true;
             }
         }
 
         // filtered_scan は長方形全体を出すが、obstacle_detected は
         // 長方形内の最近傍点が threshold 以内のときだけ true にする
-        obstacle_detected = (closest_distance <= threshold_);
+        //obstacle_detected = (closest_distance <= threshold_);
 
         // 最も近い点の可視化マーカー
         visualization_msgs::msg::MarkerArray marker_array;
