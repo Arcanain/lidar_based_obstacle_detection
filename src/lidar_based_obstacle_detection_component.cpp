@@ -1,5 +1,9 @@
 #include "lidar_based_obstacle_detection/lidar_based_obstacle_detection_component.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
 using namespace std::chrono_literals;
 using std::placeholders::_1;
 
@@ -16,6 +20,9 @@ namespace lidar_based_obstacle_detection {
         num_points_ = static_cast<size_t>(this->declare_parameter<int>("num_points", 30));
         this->declare_parameter("frame_id", "laser");
         this->declare_parameter<int>("downsample_rate", 5);
+        const auto virtual_wall_topic =
+            this->declare_parameter<std::string>("virtual_wall_topic", "/virtual_wall_scan");
+        virtual_wall_timeout_ = this->declare_parameter<double>("virtual_wall_timeout", 0.5);
     
         // ★ 追加: 長方形領域のパラメータ（デフォルト: 前方0.3〜1.0m, 横±0.5m）
         this->declare_parameter<double>("forward_min_x", 0.3);
@@ -35,12 +42,22 @@ namespace lidar_based_obstacle_detection {
         this->get_parameter("forward_min_x", forward_min_x_);
         this->get_parameter("forward_max_x", forward_max_x_);
         this->get_parameter("lateral_half_width", lateral_half_width_);
+
+        if (virtual_wall_timeout_ <= 0.0) {
+            RCLCPP_WARN(
+                this->get_logger(),
+                "virtual_wall_timeout must be positive. Falling back to 0.5 seconds.");
+            virtual_wall_timeout_ = 0.5;
+        }
     
         RCLCPP_INFO(this->get_logger(), "Using frame_id: %s", frame_id_.c_str());
     
         // ★ ここから下は全部コンストラクタの中！
-        subscription_ = this->create_subscription<sensor_msgs::msg::LaserScan>(
+        scan_subscription_ = this->create_subscription<sensor_msgs::msg::LaserScan>(
             "/scan", 10, std::bind(&LidarBasedObstacleDetection::filter_callback, this, _1));
+        virtual_wall_subscription_ = this->create_subscription<sensor_msgs::msg::LaserScan>(
+            virtual_wall_topic, 10,
+            std::bind(&LidarBasedObstacleDetection::virtual_wall_callback, this, _1));
         publisher_ = this->create_publisher<sensor_msgs::msg::LaserScan>("/filtered_scan", 10);
         marker_publisher_ = this->create_publisher<visualization_msgs::msg::MarkerArray>("/closest_point_marker", 10);
         closest_point_publisher_ = this->create_publisher<geometry_msgs::msg::Point>("/closest_point", 10);
@@ -48,16 +65,97 @@ namespace lidar_based_obstacle_detection {
         obstacle_detected_pub = this->create_publisher<std_msgs::msg::Bool>("obstacle_detected", 10);
     }    
 
-    void LidarBasedObstacleDetection::filter_callback(const sensor_msgs::msg::LaserScan::SharedPtr msg)
+    void LidarBasedObstacleDetection::virtual_wall_callback(
+        const sensor_msgs::msg::LaserScan::SharedPtr msg)
+    {
+        std::lock_guard<std::mutex> lock(virtual_wall_mutex_);
+        latest_virtual_wall_scan_ = msg;
+        latest_virtual_wall_received_time_ = this->now();
+    }
+
+    void LidarBasedObstacleDetection::merge_virtual_wall(sensor_msgs::msg::LaserScan & scan)
+    {
+        sensor_msgs::msg::LaserScan::SharedPtr virtual_scan;
+        rclcpp::Time received_time;
+        {
+            std::lock_guard<std::mutex> lock(virtual_wall_mutex_);
+            virtual_scan = latest_virtual_wall_scan_;
+            received_time = latest_virtual_wall_received_time_;
+        }
+
+        if (!virtual_scan) {
+            return;
+        }
+
+        const double scan_age = (this->now() - received_time).seconds();
+        if (scan_age > virtual_wall_timeout_) {
+            RCLCPP_WARN_THROTTLE(
+                this->get_logger(), *this->get_clock(), 5000,
+                "Ignoring stale virtual wall scan (age: %.2f s).", scan_age);
+            return;
+        }
+
+        if (virtual_scan->header.frame_id != scan.header.frame_id) {
+            RCLCPP_WARN_THROTTLE(
+                this->get_logger(), *this->get_clock(), 5000,
+                "Cannot merge virtual wall frame '%s' into real scan frame '%s'.",
+                virtual_scan->header.frame_id.c_str(), scan.header.frame_id.c_str());
+            return;
+        }
+
+        if (scan.ranges.empty() || scan.angle_increment <= 0.0F ||
+            virtual_scan->angle_increment <= 0.0F) {
+            RCLCPP_WARN_THROTTLE(
+                this->get_logger(), *this->get_clock(), 5000,
+                "Cannot merge an invalid real or virtual LaserScan.");
+            return;
+        }
+
+        for (std::size_t i = 0; i < virtual_scan->ranges.size(); ++i) {
+            const float virtual_range = virtual_scan->ranges[i];
+            if (!std::isfinite(virtual_range) ||
+                virtual_range < virtual_scan->range_min ||
+                virtual_range > virtual_scan->range_max ||
+                virtual_range < scan.range_min || virtual_range > scan.range_max) {
+                continue;
+            }
+
+            const double angle =
+                virtual_scan->angle_min + static_cast<double>(i) * virtual_scan->angle_increment;
+            if (angle < scan.angle_min || angle > scan.angle_max) {
+                continue;
+            }
+
+            const auto target_index = static_cast<std::size_t>(std::llround(
+                (angle - scan.angle_min) / scan.angle_increment));
+            if (target_index >= scan.ranges.size()) {
+                continue;
+            }
+
+            float & current_range = scan.ranges[target_index];
+            if (!std::isfinite(current_range) || virtual_range < current_range) {
+                current_range = virtual_range;
+            }
+        }
+    }
+
+    void LidarBasedObstacleDetection::filter_callback(
+        const sensor_msgs::msg::LaserScan::SharedPtr msg)
     {
         // --- 追加パラメータ ---
         this->get_parameter("downsample_rate", downsample_rate_);
-        int downsample_rate = downsample_rate_;
+        const int downsample_rate = std::max(1, downsample_rate_);
         auto filtered_msg = *msg;
     
         // rangesを間引く
         std::vector<float> downsampled_ranges;
-        downsampled_ranges.reserve(msg->ranges.size() / downsample_rate);
+        downsampled_ranges.reserve(
+            (msg->ranges.size() + static_cast<std::size_t>(downsample_rate) - 1U) /
+            static_cast<std::size_t>(downsample_rate));
+        std::vector<float> downsampled_intensities;
+        if (!msg->intensities.empty()) {
+            downsampled_intensities.reserve(downsampled_ranges.capacity());
+        }
     
         float new_angle_min = msg->angle_min;
         float new_angle_increment = msg->angle_increment * downsample_rate;
@@ -65,13 +163,25 @@ namespace lidar_based_obstacle_detection {
         for (size_t i = 0; i < msg->ranges.size(); i += downsample_rate)
         {
             downsampled_ranges.push_back(msg->ranges[i]);
+            if (!msg->intensities.empty()) {
+                downsampled_intensities.push_back(
+                    i < msg->intensities.size() ? msg->intensities[i] : 0.0F);
+            }
         }
     
         // downsampled_rangesをfiltered_msgに反映
         filtered_msg.ranges = downsampled_ranges;
+        filtered_msg.intensities = downsampled_intensities;
         filtered_msg.angle_min = new_angle_min;
         filtered_msg.angle_increment = new_angle_increment;
-        filtered_msg.angle_max = new_angle_min + (downsampled_ranges.size() - 1) * new_angle_increment;
+        filtered_msg.angle_max = downsampled_ranges.empty()
+            ? new_angle_min
+            : new_angle_min +
+                static_cast<float>(downsampled_ranges.size() - 1U) * new_angle_increment;
+
+        // Map every virtual-wall beam onto the downsampled real scan before filtering.
+        // This avoids losing sparse virtual points when downsample_rate is large.
+        merge_virtual_wall(filtered_msg);
     
         // ---- 以下、元の処理をそのま0ま利用 ----
         float closest_distance = std::numeric_limits<float>::infinity();
@@ -84,7 +194,7 @@ namespace lidar_based_obstacle_detection {
             float angle = filtered_msg.angle_min + i * filtered_msg.angle_increment;
             float range = filtered_msg.ranges[i];
         
-            if (std::isnan(range) || range <= 0.0f) {
+            if (!std::isfinite(range) || range <= 0.0f) {
                 filtered_msg.ranges[i] = std::numeric_limits<float>::infinity();
                 continue;
             }
@@ -206,20 +316,5 @@ namespace lidar_based_obstacle_detection {
         // TRIANGLE_LIST 用の points は不要なので、念のためクリア
         marker.points.clear();
     }
-
-    rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr subscription_;
-    rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr publisher_;
-    rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr marker_publisher_;
-    rclcpp::Publisher<geometry_msgs::msg::Point>::SharedPtr closest_point_publisher_;
-    rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr fov_marker_publisher_;
-    rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr obstacle_detected_pub;
-
-    double threshold_;
-    double min_threshold_;
-    double forward_angle_min_;
-    double forward_angle_max_;
-    int num_points_;
-    int downsample_rate_;
-    std::string frame_id_;
 
 }  // namespace lidar_based_obstacle_detection

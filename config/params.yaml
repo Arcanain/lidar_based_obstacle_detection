@@ -7,6 +7,8 @@ lidar_based_obstacle_detection:
     num_points: 30
     frame_id: "laser"
     downsample_rate: 30   # ← ここで点群の間引き率を指定（例：5なら1/5）
+    virtual_wall_topic: "/virtual_wall_scan"
+    virtual_wall_timeout: 0.5  # この時間より古い仮想壁は障害物判定に使用しない [s]
     forward_min_x: 0.3       # 前方最短距離
     forward_max_x: 3.0       # 前方最長距離
     lateral_half_width: 1.5  # 左右 ±1.5m（0.5 から広げる。よけている途中で障害物が見えなくなるのを防ぐ）
