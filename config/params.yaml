@@ -4,10 +4,10 @@ lidar_based_obstacle_detection:
     downsample_rate: 30   # ← ここで点群の間引き率を指定（例：5なら1/5）
     # 障害物停止の判定範囲 [m]
     forward_min_x: 0.3
-    forward_max_x: 2.0
-    lateral_half_width: 1.5
+    forward_max_x: 0.31
+    lateral_half_width: 0.01
 
     # DWA に配信する /filtered_scan の範囲 [m]
     filtered_forward_min_x: 0.3
-    filtered_forward_max_x: 4.0
-    filtered_lateral_half_width: 2.0
+    filtered_forward_max_x: 3.0
+    filtered_lateral_half_width: 0.3
