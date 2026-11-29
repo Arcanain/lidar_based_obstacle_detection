@@ -29,14 +29,12 @@ private:
     rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr fov_marker_publisher_;
     rclcpp::Publisher<std_msgs::msg::Bool>::SharedPtr obstacle_detected_pub;
 
-    float threshold_;
-    float min_threshold_;
-    float forward_angle_min_;
-    float forward_angle_max_;
     double forward_min_x_;
     double forward_max_x_;
     double lateral_half_width_;
-    int num_points_;
+    double filtered_forward_min_x_;
+    double filtered_forward_max_x_;
+    double filtered_lateral_half_width_;
     int downsample_rate_;
     std::string frame_id_;
 
