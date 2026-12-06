@@ -10,4 +10,4 @@ lidar_based_obstacle_detection:
     # DWA に配信する /filtered_scan の範囲 [m]
     filtered_forward_min_x: 0.3
     filtered_forward_max_x: 3.0
-    filtered_lateral_half_width: 0.3
+    filtered_lateral_half_width: 1.0
